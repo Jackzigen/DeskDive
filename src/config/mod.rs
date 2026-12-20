@@ -82,6 +82,7 @@ pub struct AppConfig {
     pub version: Option<u32>,
     #[serde(default)]
     pub providers: BTreeMap<String, ProviderConfig>,
+    #[serde(default)]
     pub routing: RoleRoutes,
     #[serde(default)]
     pub control: ControlSettings,
@@ -668,8 +669,12 @@ impl AppConfig {
         if !is_v1(&doc) {
             return legacy::normalize_v03(&RoutingConfig::from_toml_str(source)?);
         }
-        let mut config: Self =
-            toml::from_str(source).map_err(|_| invalid("Invalid configuration fields"))?;
+        let mut config: Self = toml::from_str(source).map_err(|error: toml::de::Error| {
+            let line = error
+                .span()
+                .map_or(1, |s| source[..s.start].matches('\n').count() + 1);
+            invalid(&format!("Invalid configuration fields near line {line}"))
+        })?;
         config.version.get_or_insert(1);
         config.validate()?;
         Ok(config)

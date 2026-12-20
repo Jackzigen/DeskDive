@@ -691,3 +691,84 @@ fn generic_protocols_require_explicit_model_while_legacy_v03_migrates() {
     let app = AppConfig::from_toml_str(&migrated.toml).unwrap();
     assert_eq!(app.providers["local"].model.as_deref(), Some("qwen3:8b"));
 }
+
+#[test]
+fn minimal_v1_config_without_a_routing_table_uses_default_routes() {
+    // `AppConfig.routing` was the only section field without `#[serde(default)]`,
+    // so a `[ui]`-only v1 config was rejected wholesale even though `RoleRoutes`
+    // has a complete `Default` impl. An absent `[routing]` must behave exactly
+    // like an empty one (issue #196).
+    let app = AppConfig::from_toml_str("version = 1\n\n[ui]\nhud_style = 'tray-only'\n").unwrap();
+    assert_eq!(app.routing, Default::default());
+    assert_eq!(app.ui.hud_style, deskdive::config::HudStyle::TrayOnly);
+}
+
+#[test]
+fn config_parse_errors_point_at_the_offending_line_without_echoing_literals() {
+    // `AppConfig::from_toml_str` used to discard the `toml::de::Error`
+    // entirely, collapsing every schema problem into the context-free
+    // "Invalid configuration fields" (issue #196). Mirror the legacy routing
+    // path (`RoutingConfig::from_toml_str`): point at the offending line but
+    // never echo config literals — they may contain literal keys.
+    let bad =
+        AppConfig::from_toml_str("version = 1\n\n[routing]\n\n[ui]\nhud_style = 'tray_only'\n")
+            .unwrap_err()
+            .to_string();
+    assert!(
+        bad.contains("near line 6"),
+        "expected a line pointer for the unknown variant, got: {bad}"
+    );
+    assert!(
+        !bad.contains("tray_only"),
+        "error must not echo config literals (may contain literal keys): {bad}"
+    );
+}
+
+#[test]
+fn docs_documented_snake_case_hud_and_anchor_values_parse() {
+    // docs/configuration.md lists `hud_style`/`hud_anchor` values in
+    // snake_case (`tray_only`, `top_left`, ...), but both enums use
+    // `#[serde(rename_all = "kebab-case")]`. The documented values must
+    // parse, either by accepting snake_case aliases or by fixing the docs;
+    // this test pins whichever contract the parser ends up honoring
+    // (issue #196 pins the docs-fixed contract: kebab-case only).
+    for value in ["pill", "companion", "tray-only"] {
+        let app = AppConfig::from_toml_str(&format!(
+            "version = 1\n[routing]\n[ui]\nhud_style = '{value}'\n"
+        ))
+        .unwrap();
+        let expected = match value {
+            "pill" => deskdive::config::HudStyle::Pill,
+            "companion" => deskdive::config::HudStyle::Companion,
+            _ => deskdive::config::HudStyle::TrayOnly,
+        };
+        assert_eq!(app.ui.hud_style, expected);
+    }
+    let anchors = [
+        ("top-left", deskdive::config::HudAnchor::TopLeft),
+        ("bottom-right", deskdive::config::HudAnchor::BottomRight),
+    ];
+    for (value, expected) in anchors {
+        let app = AppConfig::from_toml_str(&format!(
+            "version = 1\n[routing]\n[ui]\nhud_anchor = '{value}'\n"
+        ))
+        .unwrap();
+        assert_eq!(app.ui.hud_anchor, expected);
+    }
+
+    // The snake_case spellings the docs used to list are not variants: the
+    // parser rejects them (kebab-case is the wire contract, the docs were
+    // wrong). Pin that so the docs fix and the parser stay in agreement.
+    for bad in ["tray_only", "top_left"] {
+        let key = if bad == "tray_only" {
+            "hud_style"
+        } else {
+            "hud_anchor"
+        };
+        assert!(
+            AppConfig::from_toml_str(&format!("version = 1\n[routing]\n[ui]\n{key} = '{bad}'\n"))
+                .is_err(),
+            "{key} = '{bad}' must stay rejected"
+        );
+    }
+}
